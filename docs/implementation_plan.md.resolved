@@ -1,0 +1,79 @@
+# Implementation Plan: SkillForge x402 Integration
+
+This plan addresses the gaps identified in the SkillForge project, focusing on flexible pricing (Pay-per-use vs Lifetime), skill content privacy via encryption, and full x402 protocol integration for MCP tools.
+
+## Proposed Changes
+
+### 1. Smart Contracts
+Modify contracts to support dual pricing models and track lifetime access.
+
+#### [MODIFY] [SkillRegistry.sol](file:///home/okey/Desktop/Projects/SkillForge/contracts/SkillRegistry.sol)
+- Add `enum PricingModel { PAY_PER_USE, LIFETIME_ACCESS }`.
+- Add `PricingModel pricingModel` and `uint256 lifetimePrice` to the [Skill](file:///home/okey/Desktop/Projects/SkillForge/skillforge-mcp/src/index.ts#358-474) struct.
+- Update `registerSkill` to include these new parameters.
+
+#### [MODIFY] [SkillPayment.sol](file:///home/okey/Desktop/Projects/SkillForge/contracts/SkillPayment.sol)
+- Update [purchaseSkill](file:///home/okey/Desktop/Projects/SkillForge/skillforge-mcp/src/client/blockchain-skill-client.ts#183-240) logic to check `pricingModel`.
+- If `LIFETIME_ACCESS`, call `AccessControl.recordPurchase` to grant permanent access.
+
+---
+
+### 2. Security & Content Privacy
+Implement encryption for private skill instructions (the "secret sauce" of the AI agent).
+
+#### [NEW] [crypto.ts](file:///home/okey/Desktop/Projects/SkillForge/app/lib/crypto.ts)
+- Implement `encrypt(text, key)` and `decrypt(encrypted, key)` using AES-256-GCM.
+- Use a server-side secret (`ENCRYPTION_KEY`) for instruction sets.
+
+#### [MODIFY] [route.ts (api/ipfs)](file:///home/okey/Desktop/Projects/SkillForge/app/api/ipfs/route.ts)
+- Update to bifurcate metadata: public info (cleartext) and instructions (encrypted).
+- Pin the encrypted metadata to IPFS.
+
+#### [MODIFY] [route.ts (api/agent)](file:///home/okey/Desktop/Projects/SkillForge/app/api/agent/route.ts)
+- Verify user has access via [AccessControl](file:///home/okey/Desktop/Projects/SkillForge/skillforge-mcp/src/client/blockchain-skill-client.ts#380-386) OR valid x402 session.
+- Decrypt instructions from IPFS before passing to the Gemini AI engine.
+
+---
+
+### 3. MCP Server Enhancement
+Align tool handlers with the new pricing and x402 execution flow.
+
+#### [MODIFY] [blockchain-skill-client.ts](file:///home/okey/Desktop/Projects/SkillForge/skillforge-mcp/src/client/blockchain-skill-client.ts)
+- Update data structures to include `pricingModel` and `lifetimePrice`.
+- Add `isLifetimeAccess(skillId, address)` helper.
+
+#### [MODIFY] [index.ts (MCP Server)](file:///home/okey/Desktop/Projects/SkillForge/skillforge-mcp/src/index.ts)
+- Update `execute_skill` tool to return a standard **HTTP 402** response (compatible with x402 clients) if payment is required.
+- Configure execute tools to call the consolidated `/api/skills/x402-execute` endpoint.
+
+---
+
+### 4. Frontend Integration
+Expose the new pricing options and improve the purchase flow UI.
+
+#### [MODIFY] [useRegisterSkill.ts](file:///home/okey/Desktop/Projects/SkillForge/app/lib/hooks/useRegisterSkill.ts)
+- Update to support sending `pricingModel` and `lifetimePrice` to the contract.
+
+#### [MODIFY] [Marketplace](file:///home/okey/Desktop/Projects/SkillForge/app/marketplace/page.tsx) & [SkillDetail](file:///home/okey/Desktop/Projects/SkillForge/app/skills/[slug]/page.tsx)
+- Add UI toggles for selecting purchase type (where applicable).
+- Display "Lifetime" vs "Pay-per-use" badges on skill cards.
+
+## Verification Plan
+
+### Automated Tests
+- No existing test suite found. 
+- I will create a simple integration test script (`script/verify_encryption.js`) to validate AES encryption/decryption round-trip.
+
+### Manual Verification
+1. **Skill Registration**:
+   - Navigate to `/dashboard`.
+   - Register a new skill with "Lifetime Access" pricing.
+   - Verify transaction success on Monad Explorer.
+2. **MCP Tool Execution (Lifetime)**:
+   - Attempt to call `execute_skill_{ID}` without purchasing.
+   - Observe the "402 Payment Required" message.
+   - Call `purchase_skill` and wait for confirmation.
+   - Verify `execute_skill` now returns successful AI results.
+3. **X402 Pay-per-use Execution**:
+   - Call an x402-enabled skill via the CLI/Agent.
+   - Verify the 402 redirect/challenge is handled correctly by the client.
